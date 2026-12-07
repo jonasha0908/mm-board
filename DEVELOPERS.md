@@ -90,7 +90,7 @@ Google Sheet (לשוניות: tasks, logs, summaries, teams, events, settings)
 **`teams`**, **`events`**, **`settings`**, **`editors`**: הגדרות שעורכים ידנית בגיליון. האתר לא יכול לכתוב אליהן. את `settings` ו־`editors` הוא גם לא יכול לקרוא, כי יש בהן קודים וסיסמאות:
 - `teams`: `id`, `name`, `aliases` (מילים לזיהוי הצוות בטקסט, מופרדות בפסיק)
 - `events`: `date`, `title` (מופיעים ליד השבוע המתאים)
-- `editors`: `name`, `password`. אם יש בה שורות, **רק מי שמופיע בה יכול לערוך** (נכנסים עם שם וסיסמה), וכל השאר רק צופים. אם היא ריקה, חוזרים ל־`team_code`.
+- `editors`: `name`, `password`, `admin` (TRUE = מנהל). את הרשימה מנהלים מתוך האתר: מנהל רואה כפתור "👥 ניהול עורכים". את העורך הראשון יוצרים מהאתר דרך 👤 ← "🔒 הגדרת עורכים עם סיסמה", והוא תמיד מנהל. אם יש בה שורות, **רק מי שמופיע בה יכול לערוך** (נכנסים עם שם וסיסמה), וכל השאר רק צופים. אם היא ריקה, חוזרים ל־`team_code`.
 - `settings`: `season_start`, `team_code` (קוד עריכה משותף, ריק = פתוח לכולם. לא בשימוש כשיש עורכים ב־`editors`), `gemini_model` (אפשר כמה מודלים מופרדים בפסיק. אם הראשון עמוס, עוברים לבא בתור)
 
 ## ה־API של Code.gs
@@ -102,7 +102,10 @@ Google Sheet (לשוניות: tasks, logs, summaries, teams, events, settings)
 |---|---|---|---|
 | `config` | | `settings`, `teams`, `events`, `ai` (האם יש מפתח), `needsLogin`, `needsCode` | לא |
 | `checkCode` | `code` | `{ok:true}` או `bad_code` | כן |
-| `login` | `user`, `pass` | `{ok:true, name}` (השם כפי שכתוב בגיליון) או `bad_login` | כן |
+| `login` | `user`, `pass` | `{ok:true, name, admin}` (השם כפי שכתוב בגיליון) או `bad_login` | כן |
+| `editorsList` | | `{editors:[{name, admin}]}` (בלי סיסמאות) | מנהל |
+| `editorsSave` | `name`, `password` (לא חובה בעדכון), `admin` | `{ok, editors}`. כשאין עורכים בכלל, כל מי שמורשה לערוך יוצר את הראשון, והוא מנהל | מנהל |
+| `editorsDelete` | `name` | `{ok, editors}` | מנהל |
 | `query` | `sheet`, `where:{field:value}` | `{rows:[...]}` | לא |
 | `batch` | `ops:[...]` (עד 200) | `{results}` | כן |
 | `ai` | `prompt` | `{result: <JSON ש־Gemini החזיר>}` | כן |
@@ -116,7 +119,7 @@ Google Sheet (לשוניות: tasks, logs, summaries, teams, events, settings)
 
 אי אפשר לכתוב ל־`teams`, `events` ו־`settings` מהאתר.
 
-שגיאות נפוצות: `bad_login`, `bad_code`, `forbidden`, `ai_disabled` (אין מפתח), `ai_rate_limited` (Gemini עמוס), `ai_failed`, `bad_file`, `unknown_action` (הקוד בצד של גוגל ישן).
+שגיאות נפוצות: `bad_login`, `bad_code`, `not_admin`, `last_admin` (חייב להישאר מנהל אחד), `forbidden`, `ai_disabled` (אין מפתח), `ai_rate_limited` (Gemini עמוס), `ai_failed`, `bad_file`, `unknown_action` (הקוד בצד של גוגל ישן).
 
 כתובת תמונה לתצוגה: `https://drive.google.com/thumbnail?id=<ID>&sz=w1600`
 

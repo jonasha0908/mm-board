@@ -91,7 +91,8 @@ function normLog(r){return{id:String(r.id),week:Number(r.week),date:isIso(r.date
 
 /* ---------- state ---------- */
 const S={week:1,team:"all",tab:"tasks",tasks:[],logs:[],summary:null,ai:false,needsCode:false,code:lsGet("mm_team_code")||"",ready:false,panel:null,sig:"",busy:0,editTask:null,editLog:null,editSum:null,updTask:null,me:(lsGet("mm_name")||"").slice(0,30),askName:false,nameLater:false,
-  needsLogin:false,authed:false,loginUser:lsGet("mm_user")||"",loginPass:lsGet("mm_pass")||"",showLogin:false};
+  needsLogin:false,authed:false,loginUser:lsGet("mm_user")||"",loginPass:lsGet("mm_pass")||"",showLogin:false,
+  isAdmin:false,showEditors:false,edList:null,edBusy:false,edPw:null};
 function readHash(){const m=/^#w(\d{1,2})$/.exec(location.hash);return m?Math.max(1,Number(m[1])):null}
 const canEdit=()=>S.ready&&(S.needsLogin?S.authed:(!S.needsCode||!!S.code));
 
@@ -127,7 +128,7 @@ async function doLogin(user,pass){
   S.loginUser=user; S.loginPass=pass;
   try{
     const r=await api("login");
-    S.authed=true; S.me=String(r.name||user).slice(0,30); S.showLogin=false;
+    S.authed=true; S.me=String(r.name||user).slice(0,30); S.isAdmin=!!r.admin; S.showLogin=false;
     lsSet("mm_user",user); lsSet("mm_pass",pass);
     return true;
   }catch(e){
@@ -137,7 +138,7 @@ async function doLogin(user,pass){
   }
 }
 function logout(){
-  S.authed=false; S.me=""; S.loginUser=""; S.loginPass=""; S.showLogin=false;
+  S.authed=false; S.me=""; S.loginUser=""; S.loginPass=""; S.showLogin=false; S.isAdmin=false; S.showEditors=false; S.edList=null;
   S.panel=null; S.editTask=null; S.editLog=null; S.editSum=null; S.updTask=null;
   lsSet("mm_user",null); lsSet("mm_pass",null);
   renderAll(); toast("התנתקת. אפשר להמשיך לצפות");
@@ -145,7 +146,7 @@ function logout(){
 function renderLoginBar(box){
   if(S.authed){
     box.append(el("div",{class:"notice codebar"},el("span",null,"מחובר/ת בתור ",el("b",{text:S.me}),"."),
-      el("div",{class:"editbtns"},el("button",{class:"btn ghost sm",onclick:logout},"התנתקות"),el("button",{class:"btn ghost sm",onclick:()=>{S.showLogin=false;renderCodeBar()}},"סגור"))));
+      el("div",{class:"editbtns"},S.isAdmin?el("button",{class:"btn sm",onclick:openEditors},"👥 ניהול עורכים"):null,el("button",{class:"btn ghost sm",onclick:logout},"התנתקות"),el("button",{class:"btn ghost sm",onclick:()=>{S.showLogin=false;renderCodeBar()}},"סגור"))));
     return;
   }
   const u=el("input",{type:"text",id:"loginUser",placeholder:"שם",autocomplete:"username","aria-label":"שם"}); u.value=S.loginUser||"";
@@ -163,16 +164,98 @@ function renderLoginBar(box){
   box.append(el("div",{class:"notice codebar login"},el("span",null,"כניסה לעריכה. ",el("span",{class:"hint",text:"רק מי שמופיע ברשימת העורכים יכול לערוך. כל השאר יכולים לצפות."})),
     el("div",{class:"loginrow"},u,pw,btn,el("button",{class:"btn ghost sm",onclick:()=>{S.showLogin=false;renderCodeBar()}},"ביטול"))));
 }
+/* editors management: admins add/remove editors and set passwords from the site */
+function openEditors(){S.showEditors=true;S.showLogin=false;S.edList=null;renderCodeBar();loadEditors()}
+async function loadEditors(){
+  try{const r=await api("editorsList");S.edList=r.editors||[]}
+  catch(e){S.edList=[];if(e&&e.code==="not_admin"){S.showEditors=false;toast("רק מנהלים יכולים לנהל עורכים")}else if(e&&e.code==="bad_login")return writeErr(e);else toast("לא הצלחתי לטעון את רשימת העורכים")}
+  renderCodeBar();
+}
+async function editorsCall(action,payload,okMsg){
+  S.edBusy=true; renderCodeBar();
+  try{
+    const r=await api(action,payload); S.edList=r.editors||S.edList; toast(okMsg);
+    if(payload.password&&payload.name&&norm(payload.name)===norm(S.me)){S.loginPass=payload.password;lsSet("mm_pass",payload.password)}
+    return r;
+  }catch(e){
+    const m={last_admin:"חייב להישאר לפחות מנהל אחד",not_admin:"רק מנהלים יכולים לעשות את זה",bad_request:"חסר שם או סיסמה"}[e&&e.code];
+    if(e&&(e.code==="bad_login"||e.code==="bad_code")) writeErr(e); else toast(m||"הפעולה נכשלה, נסו שוב");
+    return null;
+  }finally{S.edBusy=false;renderCodeBar()}
+}
+function renderEditorsPanel(box){
+  const list=S.edList;
+  const rows=list===null?[el("div",{class:"hint",text:"טוען…"})]:list.map(ed=>{
+    const isMe=norm(ed.name)===norm(S.me);
+    const del=el("button",{class:"icon","aria-label":"מחק עורך",title:"מחק",disabled:S.edBusy},"🗑");
+    del.addEventListener("click",()=>{if(del.classList.contains("arm")){editorsCall("editorsDelete",{name:ed.name},ed.name+" הוסר/ה");return}
+      del.classList.add("arm");del.textContent="למחוק?";setTimeout(()=>{del.classList.remove("arm");del.textContent="🗑"},3000)});
+    const pwOpen=S.edPw===ed.name;
+    let pwBox=null;
+    if(pwOpen){
+      const pi=el("input",{type:"text",placeholder:"סיסמה חדשה","aria-label":"סיסמה חדשה",autocomplete:"off"});
+      const save=async()=>{if(!pi.value){pi.focus();return}const r=await editorsCall("editorsSave",{name:ed.name,password:pi.value,admin:ed.admin},"הסיסמה של "+ed.name+" עודכנה");if(r){S.edPw=null;renderCodeBar()}};
+      pi.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();save()}});
+      pwBox=el("div",{class:"loginrow",style:"margin-top:6px"},pi,el("button",{class:"btn primary sm",onclick:save,disabled:S.edBusy},"שמור"),el("button",{class:"btn ghost sm",onclick:()=>{S.edPw=null;renderCodeBar()}},"ביטול"));
+    }
+    return el("div",{class:"edrow"},
+      el("div",{class:"edname"},el("b",{text:ed.name}),ed.admin?el("span",{class:"tag owner",text:"מנהל"}):null,isMe?el("span",{class:"tag",text:"את/ה"}):null),
+      el("div",{class:"editbtns"},
+        el("button",{class:"btn ghost sm",disabled:S.edBusy,onclick:()=>{S.edPw=pwOpen?null:ed.name;renderCodeBar()}},"🔑 סיסמה חדשה"),
+        el("button",{class:"btn ghost sm",disabled:S.edBusy,onclick:()=>editorsCall("editorsSave",{name:ed.name,admin:!ed.admin},ed.admin?ed.name+" כבר לא מנהל/ת":ed.name+" מנהל/ת עכשיו")},ed.admin?"הסר ניהול":"הפוך למנהל"),
+        del),
+      pwBox);
+  });
+  const nn=el("input",{type:"text",id:"edNewName",placeholder:"שם","aria-label":"שם העורך החדש",autocomplete:"off"});
+  const np=el("input",{type:"text",id:"edNewPass",placeholder:"סיסמה","aria-label":"סיסמה",autocomplete:"off"});
+  const na=el("input",{type:"checkbox",id:"edNewAdmin"});
+  const add=async()=>{const name=nn.value.trim(),password=np.value;if(!name||!password){toast("כתבו שם וסיסמה");return}
+    if((S.edList||[]).some(e=>norm(e.name)===norm(name))){toast("כבר יש עורך בשם הזה. אפשר להחליף לו סיסמה ברשימה");return}
+    await editorsCall("editorsSave",{name,password,admin:na.checked},name+" נוסף/ה כעורך/ת")};
+  box.append(el("div",{class:"panel edpanel"},
+    el("h3",{text:"👥 ניהול עורכים"}),
+    el("div",{class:"hint",text:"רק מי שברשימה יכול לערוך. כל השאר יכולים לצפות. מנהלים יכולים גם לנהל את הרשימה. סיסמאות לא מוצגות, אפשר רק להחליף."}),
+    el("div",{class:"edlist"},rows),
+    el("div",{class:"edadd"},el("b",{text:"הוספת עורך"}),el("div",{class:"loginrow"},nn,np,el("label",{class:"pall",style:"margin:0"},na,el("span",{text:"מנהל"})),
+      el("button",{class:"btn primary sm",onclick:add,disabled:S.edBusy},"הוסף"))),
+    el("div",{class:"editbtns",style:"margin-top:10px"},el("button",{class:"btn ghost sm",onclick:()=>{S.showEditors=false;renderCodeBar()}},"סגור"))));
+}
+/* first editor, created from the site while there are no editors yet; becomes admin */
+function renderBootstrap(box){
+  const nn=el("input",{type:"text",placeholder:"השם שלך","aria-label":"השם שלך",autocomplete:"username"}); nn.value=S.me||"";
+  const np=el("input",{type:"password",placeholder:"סיסמה","aria-label":"סיסמה",autocomplete:"new-password"});
+  const go=async()=>{
+    const name=nn.value.trim(),password=np.value; if(!name||!password){toast("כתבו שם וסיסמה");return}
+    S.edBusy=true; renderCodeBar();
+    try{
+      await api("editorsSave",{name,password,admin:true});
+      S.needsLogin=true; S.showEditors=false; S.boot=false;
+      await doLogin(name,password); renderAll(); openEditors();
+      toast("נוצרת כמנהל/ת. עכשיו הוסף/י את שאר העורכים");
+    }catch(e){toast(e&&e.code==="bad_code"?"צריך קודם להכניס את קוד הקבוצה":"לא הצלחתי ליצור, נסו שוב")}
+    finally{S.edBusy=false;renderCodeBar()}
+  };
+  box.append(el("div",{class:"panel edpanel"},el("h3",{text:"🔒 הגדרת עורכים עם סיסמה"}),
+    el("div",{class:"hint",text:"אחרי שתיצרו את העורך הראשון, רק מי שברשימה יוכל לערוך, וכל השאר רק יצפו. העורך הראשון הוא מנהל, והוא יכול להוסיף את השאר."}),
+    el("div",{class:"loginrow",style:"margin-top:10px"},nn,np,el("button",{class:"btn primary sm",onclick:go,disabled:S.edBusy},"צור אותי כמנהל/ת"),
+      el("button",{class:"btn ghost sm",onclick:()=>{S.boot=false;renderCodeBar()}},"ביטול"))));
+}
 function renderCodeBar(){
   const box=$("codeBar"); box.textContent="";
-  if(S.needsLogin){ if(S.ready&&S.showLogin) renderLoginBar(box); return; }
+  if(S.needsLogin){
+    if(S.ready&&S.showLogin) renderLoginBar(box);
+    if(S.ready&&S.authed&&S.isAdmin&&S.showEditors) renderEditorsPanel(box);
+    return;
+  }
+  if(S.ready&&S.boot&&canEdit()){renderBootstrap(box);return}
   if(S.ready&&canEdit()&&(S.askName||(!S.me&&!S.nameLater))){
     const ni=el("input",{type:"text",id:"meName",placeholder:"השם שלך",maxlength:"30","aria-label":"השם שלך",autocomplete:"name"}); ni.value=S.me;
     const save=()=>{const v=ni.value.trim().slice(0,30);if(!v){ni.focus();return}S.me=v;lsSet("mm_name",v);S.askName=false;renderAll();toast("שלום "+v+"! מעכשיו העדכונים שלך יירשמו בשמך")};
     ni.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();save()}if(e.key==="Escape"&&S.me){S.askName=false;renderCodeBar()}});
     box.append(el("div",{class:"notice codebar"},el("span",null,S.me?"שינוי השם שיופיע ליד העדכונים שלך:":"כדי שיהיה רשום מי עדכן מה, ",S.me?null:el("b",{text:"איך קוראים לך?"})),
       el("div",{class:"addrow"},ni,el("button",{onclick:save},"שמור"),
-        el("button",{onclick:()=>{if(S.me)S.askName=false;else S.nameLater=true;renderCodeBar()}},S.me?"ביטול":"אחר כך"))));
+        el("button",{onclick:()=>{if(S.me)S.askName=false;else S.nameLater=true;renderCodeBar()}},S.me?"ביטול":"אחר כך")),
+      S.me?el("button",{class:"btn ghost sm",onclick:()=>{S.askName=false;S.boot=true;renderCodeBar()}},"🔒 הגדרת עורכים עם סיסמה"):null));
     return;
   }
   if(!S.ready||!S.needsCode||S.code) return;
