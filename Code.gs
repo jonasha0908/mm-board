@@ -45,7 +45,8 @@ var DEFAULTS = {
     ['key', 'value', 'note'],
     ['season_start', '2026-09-13', 'יום ראשון של Week 1 (YYYY-MM-DD)'],
     ['team_code', '', 'קוד עריכה לקבוצה. ריק = כל מי שיש לו את הקישור יכול לערוך'],
-    ['gemini_model', 'gemini-3.8-flash', 'שם המודל של Gemini. אפשר כמה, מופרדים בפסיק (הבא בתור משמש כשהראשון עמוס)']
+    ['gemini_model', 'gemini-3.8-flash', 'שם המודל של Gemini. אפשר כמה, מופרדים בפסיק (הבא בתור משמש כשהראשון עמוס)'],
+    ['gemini_thinking', 'low', 'כמה Gemini "חושב" לפני שהוא עונה: minimal / low / medium / high / off. נמוך יותר = מהיר יותר']
   ]
 };
 
@@ -395,26 +396,34 @@ function gemini_(prompt) {
   // when a model is busy (429/503) or no longer exists (404).
   var models = String(settings_().gemini_model || 'gemini-3.8-flash').split(',')
     .map(function (m) { return m.trim(); }).filter(String);
-  var payload = JSON.stringify({
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: { responseMimeType: 'application/json', temperature: 0.2 }
-  });
+  // Thinking makes answers slower; for parsing summaries a low level is enough.
+  // settings.gemini_thinking: low (default) / minimal / medium / high / off (= don't send the setting)
+  var thinking = String(settings_().gemini_thinking || 'low').trim().toLowerCase();
+  var makePayload = function (withThinking) {
+    var gc = { responseMimeType: 'application/json', temperature: 0.2 };
+    if (withThinking && thinking && thinking !== 'off') gc.thinkingConfig = { thinkingLevel: thinking };
+    return JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gc });
+  };
   var res = null, status = 0, lastText = '', busy = false;
   outer:
   for (var m = 0; m < models.length; m++) {
     var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(models[m]) + ':generateContent';
+    var withThinking = true;
     for (var attempt = 0; attempt < 3; attempt++) {
       res = UrlFetchApp.fetch(url, {
         method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key },
-        muteHttpExceptions: true, payload: payload
+        muteHttpExceptions: true, payload: makePayload(withThinking)
       });
       status = res.getResponseCode();
       lastText = res.getContentText();
       if (status === 200) break outer;
-      if (status === 429 || status === 503 || status === 500) {   // busy: wait and retry
+      if (status === 400 && withThinking && /thinking/i.test(lastText)) {   // model doesn't accept this thinking level
+        withThinking = false; attempt--; continue;
+      }
+      if (status === 429 || status === 503 || status === 500) {   // busy: one short retry, then the next model
         busy = true;
-        if (attempt < 2) Utilities.sleep(attempt === 0 ? 2000 : 6000);
-        continue;
+        if (attempt === 0) { Utilities.sleep(1500); continue; }
+        break;
       }
       break;   // 404 or other error: move to the next model
     }

@@ -66,15 +66,15 @@ const CHECK_SVG='<svg viewBox="0 0 16 16" fill="none" stroke="#06202b" stroke-wi
 
 /* ---------- api ---------- */
 const CONFIGURED=/^https:\/\/script\.google(usercontent)?\.com\//.test(API_URL);
-async function api(action,payload={}){
-  const res=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action,code:S.code||"",user:S.loginUser||"",pass:S.loginPass||"",...payload})});
+async function api(action,payload={},signal){
+  const res=await fetch(API_URL,{method:"POST",signal,headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action,code:S.code||"",user:S.loginUser||"",pass:S.loginPass||"",...payload})});
   if(!res.ok) throw {code:"network"};
   let j; try{j=await res.json()}catch(e){throw {code:"network"}}
   if(j&&j.error) throw {code:j.error,message:j.message};
   return j;
 }
 const batch=ops=>api("batch",{ops});
-async function ai(prompt){const r=await api("ai",{prompt});return r.result}
+async function ai(prompt,signal){const r=await api("ai",{prompt},signal);return r.result}
 
 /* ---------- normalizers ---------- */
 const toBool=v=>v===true||v==="TRUE"||v==="true"||v===1;
@@ -605,7 +605,8 @@ function renderPanel(){
     el("div",{class:"grid3"},el("label",{class:"f"},"צוות",teamSel),el("label",{class:"f"},"תאריך",date),el("label",{class:"f"},"סוג",kind)),
     seg,input,attach,
     el("div",{class:"actions"},
-      el("button",{class:"btn primary",disabled:P.working,onclick:runAnalyze},P.working&&!P.proposal?"מנתח…":"נתח והצע עדכונים"),
+      el("button",{class:"btn primary",disabled:P.working,onclick:runAnalyze},P.working&&!P.proposal?"מנתח…"+(P.elapsed?" "+P.elapsed+" ש׳":""):"נתח והצע עדכונים"),
+      P.working&&!P.proposal&&P.abort&&P.elapsed>=5?el("button",{class:"btn",onclick:()=>{P.skipped=true;P.abort.abort()}},"דלג לניתוח פשוט"):null,
       P.proposal?null:el("button",{class:"btn",disabled:P.working,onclick:saveSummaryOnly},"שמור רק סיכום"),
       el("button",{class:"btn ghost",onclick:closePanel},"ביטול"),
       el("span",{class:"hint",text:S.ai?"Gemini מפרק את הסיכום למשימות ומזהה מה מהמשימות הקיימות בוצע. אתם מאשרים לפני שמירה.":"ה-AI לא מחובר, הניתוח ייעשה לפי הכותרות \"נעשה\" ו\"צריך לעשות\"."})),
@@ -613,7 +614,7 @@ function renderPanel(){
     P.proposal?renderProposal():null));
 }
 const PKINDS={complete:"סמן ✓ בוצע",update:"עדכון משימה",new_done:"בוצע",new_progress:"בתהליך",new_todo:"משימה חדשה"};
-// tasks a proposal row can be linked to: open tasks of this week + open (not carried) tasks of the previous week
+// tasks a proposal row can be linked to: open tasks of this week + open (not carried) tasks of all earlier weeks
 function linkCands(P){return [...(P.existing||[]).filter(t=>!t.done),...(P.prevOpen||[])]}
 function findCand(P,id){return linkCands(P).find(t=>t.id===id)||(P.existing||[]).find(t=>t.id===id)||null}
 function linkItem(it,t){
@@ -720,7 +721,7 @@ async function tasksOfWeek(w){
 }
 function parsePrompt(P,w,text,existing,prevOpen){
   const teamsTxt=TEAMS.map(t=>t.id+": "+t.name).join("\n");
-  const row=(t,prev)=>{const u=lastUpd(t);return t.id+" | "+t.team+" | "+(t.done?"בוצע":(u?"בתהליך":"פתוח"))+" | "+t.title+(u&&!t.done?" (מצב אחרון: "+u.t+")":"")+(t.owners&&t.owners.length?" (אחראים: "+ownersStr(t.owners)+")":"")+(prev?" (משבוע קודם)":"")};
+  const row=(t,prev)=>{const u=lastUpd(t);return t.id+" | "+t.team+" | "+(t.done?"בוצע":(u?"בתהליך":"פתוח"))+" | "+t.title+(u&&!t.done?" (מצב אחרון: "+u.t+")":"")+(t.owners&&t.owners.length?" (אחראים: "+ownersStr(t.owners)+")":"")+(prev?" (משבוע "+t.week+")":"")};
   const all=[...existing.map(t=>row(t,false)),...prevOpen.map(t=>row(t,true))];
   return `אתה עוזר לנהל משימות של קבוצת רובוטיקה FTC (קבוצת MM).
 קיבלת סיכום ${P.kind==="open"?"פתיחה":"סגירה"} מיום ${P.date} (שבוע ${w} בעונה).
@@ -739,7 +740,7 @@ ${text.slice(0,12000)}
 החזר רק JSON בצורה:
 {"items":[{"action":"complete","taskId":"<id>","team":"<team id>","text":"<כותרת>","newTitle":"<רק אם צריך לשנות שם>","owners":["<שם>"]},{"action":"update","taskId":"<id>","team":"<team id>","text":"<כותרת>","newTitle":"<רק אם צריך>","note":"<מה נעשה ומה חסר>","owners":["<שם>"]},{"action":"new_done","team":"<team id>","text":"...","owners":[]},{"action":"new_progress","team":"<team id>","text":"<שם המשימה>","note":"<מה נעשה ומה חסר>","owners":[]},{"action":"new_todo","team":"<team id>","text":"...","owners":[]}]}
 כללים:
-- חשוב מאוד: לפני שאתה יוצר פריט חדש, בדוק אם הוא בעצם המשך של משימה קיימת ברשימה (כולל משימות "משבוע קודם"), גם אם הניסוח שונה או שהמשימה עברה לשלב הבא. אם כן, השתמש ב-complete או update עם ה-taskId שלה. אל תיצור כפילויות.
+- חשוב מאוד: לפני שאתה יוצר פריט חדש, בדוק אם הוא בעצם המשך של משימה קיימת ברשימה (כולל משימות משבועות קודמים, שמסומנות "משבוע N"), גם אם הניסוח שונה או שהמשימה עברה לשלב הבא. אם כן, השתמש ב-complete או update עם ה-taskId שלה. אל תיצור כפילויות.
 - complete: משימה קיימת ופתוחה שהסיכום מדווח שהושלמה.
 - update: משימה קיימת ופתוחה שהתקדמו בה אבל היא עוד לא הושלמה. ב-note כתוב בקצרה מה נעשה ומה חסר (למשל "נבנה הציר, חסרה הרכבה").
 - newTitle: רק ב-complete או update, כשהסיכום מראה שהמשימה עברה לשלב אחר ושם המשימה הנוכחי כבר לא מתאר אותה (למשל "בניית גיאומטריה דו-ממדית" ← "תחילת גיאומטריה תלת-ממדית"). אחרת השמט.
@@ -751,6 +752,12 @@ ${text.slice(0,12000)}
 - נסח כל פריט כמשימה קצרה וברורה בעברית (עד כ-8 מילים), שמור מונחים טכניים ושמות רכיבים.
 - אל תמציא פריטים שלא מופיעים בטקסט, ואל תחזיר פריטים כפולים.`;
 }
+// update only the analyze button label/skip button every second, without re-rendering the whole panel (keeps typing intact)
+function updateAnalyzeBtn(P){
+  const box=$("dailyPanel"); if(!box) return;
+  const b=box.querySelector(".actions .btn.primary"); if(b) b.textContent="מנתח… "+P.elapsed+" ש׳";
+  if(P.elapsed===5) renderPanel();
+}
 async function runAnalyze(){
   const P=S.panel; P.error="";
   const text=composedText(P);
@@ -760,12 +767,18 @@ async function runAnalyze(){
   const w=weekOf(parseIso(P.date));
   let existing=[], prevOpen=[];
   try{existing=await tasksOfWeek(w)}catch(e){}
-  if(w>1){try{prevOpen=(await tasksOfWeek(w-1)).filter(t=>!t.done&&!t.carried)}catch(e){}}
+  // open tasks from ALL earlier weeks that were never carried forward (so nothing is lost if someone forgot "carry over")
+  if(w>1){try{
+    const r=await api("query",{sheet:"tasks",where:{done:false}});
+    prevOpen=r.rows.map(normTask).filter(t=>t.week<w&&!t.done&&!t.carried).sort((a,b)=>b.week-a.week||a.createdAt-b.createdAt).slice(0,150);
+  }catch(e){}}
   P.existing=existing; P.prevOpen=prevOpen;
   let proposal=null;
   if(S.ai){
+    P.abort=new AbortController(); P.elapsed=0; P.skipped=false;
+    const t0=Date.now(), tick=setInterval(()=>{if(!S.panel||!P.working){clearInterval(tick);return}P.elapsed=Math.round((Date.now()-t0)/1000);updateAnalyzeBtn(P)},1000);
     try{
-      const res=await run(()=>ai(parsePrompt(P,w,text,existing,prevOpen)));
+      const res=await run(()=>ai(parsePrompt(P,w,text,existing,prevOpen),P.abort.signal));
       const items=Array.isArray(res&&res.items)?res.items:[];
       const open=new Map(linkCands(P).map(t=>[t.id,t]));
       const def=P.team!=="auto"?P.team:TEAMS[0].id;
@@ -782,10 +795,11 @@ async function runAnalyze(){
         else if((it.action==="new_done"||it.action==="new_todo"||it.action==="new_progress")&&txt) proposal.push({kind:it.action,team,text:txt.slice(0,300),note,owners,include:true});
       }
     }catch(e){
-      if(e&&e.code==="bad_code"){P.working=false;closePanel();writeErr(e);return}
-      P.error=e&&e.code==="ai_rate_limited"?"Gemini עמוס כרגע, נעשה ניתוח פשוט במקום.":"Gemini לא הצליח לנתח, נעשה ניתוח פשוט במקום.";
+      if(e&&(e.code==="bad_code"||e.code==="bad_login")){P.working=false;closePanel();writeErr(e);return}
+      P.error=P.skipped?"דילגת על Gemini. זה ניתוח פשוט לפי \"נעשה\" ו\"צריך לעשות\", אפשר לתקן לפני שמירה."
+        :e&&e.code==="ai_rate_limited"?"Gemini עמוס כרגע, נעשה ניתוח פשוט במקום.":"Gemini לא הצליח לנתח, נעשה ניתוח פשוט במקום.";
       proposal=null;
-    }
+    }finally{clearInterval(tick);P.abort=null;P.elapsed=0}
   }
   if(!proposal) proposal=heuristicParse(P,[...existing,...prevOpen]);
   P.proposal=proposal; P.working=false; refreshPeople(); renderPanel();
