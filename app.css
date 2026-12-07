@@ -282,3 +282,9 @@ textarea.big{width:100%;min-height:150px;resize:vertical;margin-top:10px;line-he
   .pmeta{grid-template-columns:22px 1fr}
   .pmeta>*:not(:first-child){grid-column:2}
 }
+
+/* login bar */
+.codebar.login{align-items:center}
+.loginrow{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.loginrow input{background:#0000002a;border:1px solid #ffffff1c;border-radius:8px;padding:6px 10px;font-size:.9rem;min-width:0;width:150px;color:var(--text)}
+@media (max-width:640px){.loginrow input{flex:1 1 120px;font-size:16px}}

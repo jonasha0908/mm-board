@@ -63,12 +63,12 @@ Google Sheet (לשוניות: tasks, logs, summaries, teams, events, settings)
 | api | `api(action, payload)`, `batch(ops)`, `ai(prompt)` |
 | normalizers | `normTask`, `normLog`, `parseImgs`, `parseUpdates`: הופכים שורה מהגיליון לאובייקט נקי |
 | state | האובייקט `S`, כל מצב האפליקציה (שבוע נבחר, משימות, עריכות פתוחות, שם המשתמש `S.me`) |
-| header & rail | כותרת, לחצני השבועות, שורת קוד הקבוצה ושורת השם |
+| header & rail | כותרת, לחצני השבועות, כניסת עורכים (`doLogin`, `logout`, `renderLoginBar`), שורת קוד הקבוצה ושורת השם |
 | images | העלאת תמונות (`shrink` מקטין ל־1600px JPEG, `uploadImg`), תצוגה מקדימה, lightbox |
 | tasks view | רשימת המשימות לפי צוות, כולל עריכה (✏️), עדכון התקדמות (🔄), תמונות (📷) ומחיקה |
 | logs view | הסיכומים היומיים, כולל עריכה ומחיקה |
 | loading | `loadWeek()` טוען את השבוע הנבחר. יש **רענון אוטומטי כל 20 שניות**, שמדולג בזמן עריכה |
-| writes | `guard()` (בודק קוד קבוצה ושם לפני כתיבה), הוספה, סימון ומחיקה של משימה |
+| writes | `guard()` (בודק התחברות או קוד קבוצה ושם לפני כתיבה), הוספה, סימון ומחיקה של משימה |
 | daily summary panel | הטופס של "+ סיכום יומי": `renderProposal()` (רשימת ההצעות, כולל קישור ואחראים), `linkCands()`/`linkItem()` (קישור למשימות קיימות), `parsePrompt()` (ה־prompt ל־Gemini), `heuristicParse()` (גיבוי בלי AI), `applyProposal()` (שמירה, כולל העברה משבוע קודם ושינוי שם), `saveSummaryOnly()` |
 | weekly summary (slides) | `renderDeck()` בונה את השקפים, `generateSummary()` (prompt לסיכום השבוע), עריכה ידנית, העתקה לוואטסאפ, העברת משימות פתוחות |
 | tabs, wiring, boot | טאבים, חיבור כפתורים, טעינה ראשונית (`config`) |
@@ -87,19 +87,22 @@ Google Sheet (לשוניות: tasks, logs, summaries, teams, events, settings)
 **`summaries`** (סיכום שבוע, שורה אחת לכל שבוע):
 `id` (`w11`), `week`, `json` (`{headline, overview, teams:[{teamId, summary, nextWeek:[]}], focusNextWeek:[]}`), `generatedAt`, `editedAt`, `generatedBy`, `editedBy`
 
-**`teams`**, **`events`**, **`settings`**: הגדרות **שהאתר רק קורא**. עורכים אותן ידנית בגיליון:
+**`teams`**, **`events`**, **`settings`**, **`editors`**: הגדרות שעורכים ידנית בגיליון. האתר לא יכול לכתוב אליהן. את `settings` ו־`editors` הוא גם לא יכול לקרוא, כי יש בהן קודים וסיסמאות:
 - `teams`: `id`, `name`, `aliases` (מילים לזיהוי הצוות בטקסט, מופרדות בפסיק)
 - `events`: `date`, `title` (מופיעים ליד השבוע המתאים)
-- `settings`: `season_start`, `team_code` (קוד עריכה, ריק = פתוח לכולם), `gemini_model` (אפשר כמה מודלים מופרדים בפסיק. אם הראשון עמוס, עוברים לבא בתור)
+- `editors`: `name`, `password`. אם יש בה שורות, **רק מי שמופיע בה יכול לערוך** (נכנסים עם שם וסיסמה), וכל השאר רק צופים. אם היא ריקה, חוזרים ל־`team_code`.
+- `settings`: `season_start`, `team_code` (קוד עריכה משותף, ריק = פתוח לכולם. לא בשימוש כשיש עורכים ב־`editors`), `gemini_model` (אפשר כמה מודלים מופרדים בפסיק. אם הראשון עמוס, עוברים לבא בתור)
 
 ## ה־API של Code.gs
 
 כל קריאה היא `POST` עם גוף JSON שנשלח כ־`text/plain` (כדי למנוע בדיקת CORS מקדימה). התשובה היא JSON. בשגיאה חוזר `{error, message}`.
+"דורש קוד קבוצה" פירושו: במצב עורכים, `user` ו־`pass` נכונים. במצב קוד משותף, `code` נכון. `app.js` שולח את שלושתם בכל קריאה.
 
 | action | פרמטרים | מחזיר | דורש קוד קבוצה |
 |---|---|---|---|
-| `config` | | `settings`, `teams`, `events`, `ai` (האם יש מפתח), `needsCode` | לא |
+| `config` | | `settings`, `teams`, `events`, `ai` (האם יש מפתח), `needsLogin`, `needsCode` | לא |
 | `checkCode` | `code` | `{ok:true}` או `bad_code` | כן |
+| `login` | `user`, `pass` | `{ok:true, name}` (השם כפי שכתוב בגיליון) או `bad_login` | כן |
 | `query` | `sheet`, `where:{field:value}` | `{rows:[...]}` | לא |
 | `batch` | `ops:[...]` (עד 200) | `{results}` | כן |
 | `ai` | `prompt` | `{result: <JSON ש־Gemini החזיר>}` | כן |
@@ -113,7 +116,7 @@ Google Sheet (לשוניות: tasks, logs, summaries, teams, events, settings)
 
 אי אפשר לכתוב ל־`teams`, `events` ו־`settings` מהאתר.
 
-שגיאות נפוצות: `bad_code`, `ai_disabled` (אין מפתח), `ai_rate_limited` (Gemini עמוס), `ai_failed`, `bad_file`, `unknown_action` (הקוד בצד של גוגל ישן).
+שגיאות נפוצות: `bad_login`, `bad_code`, `forbidden`, `ai_disabled` (אין מפתח), `ai_rate_limited` (Gemini עמוס), `ai_failed`, `bad_file`, `unknown_action` (הקוד בצד של גוגל ישן).
 
 כתובת תמונה לתצוגה: `https://drive.google.com/thumbnail?id=<ID>&sz=w1600`
 

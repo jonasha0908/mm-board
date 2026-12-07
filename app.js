@@ -67,7 +67,7 @@ const CHECK_SVG='<svg viewBox="0 0 16 16" fill="none" stroke="#06202b" stroke-wi
 /* ---------- api ---------- */
 const CONFIGURED=/^https:\/\/script\.google(usercontent)?\.com\//.test(API_URL);
 async function api(action,payload={}){
-  const res=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action,code:S.code||"",...payload})});
+  const res=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action,code:S.code||"",user:S.loginUser||"",pass:S.loginPass||"",...payload})});
   if(!res.ok) throw {code:"network"};
   let j; try{j=await res.json()}catch(e){throw {code:"network"}}
   if(j&&j.error) throw {code:j.error,message:j.message};
@@ -90,9 +90,10 @@ function normTask(r){return{id:String(r.id),week:Number(r.week),team:String(r.te
 function normLog(r){return{id:String(r.id),week:Number(r.week),date:isIso(r.date)?r.date:iso(today()),kind:r.kind==="open"?"open":"close",team:r.team?String(r.team):"",text:String(r.text??""),createdAt:Number(r.createdAt)||0,images:parseImgs(r.images),createdBy:String(r.createdBy||""),editedBy:String(r.editedBy||"")}}
 
 /* ---------- state ---------- */
-const S={week:1,team:"all",tab:"tasks",tasks:[],logs:[],summary:null,ai:false,needsCode:false,code:lsGet("mm_team_code")||"",ready:false,panel:null,sig:"",busy:0,editTask:null,editLog:null,editSum:null,updTask:null,me:(lsGet("mm_name")||"").slice(0,30),askName:false,nameLater:false};
+const S={week:1,team:"all",tab:"tasks",tasks:[],logs:[],summary:null,ai:false,needsCode:false,code:lsGet("mm_team_code")||"",ready:false,panel:null,sig:"",busy:0,editTask:null,editLog:null,editSum:null,updTask:null,me:(lsGet("mm_name")||"").slice(0,30),askName:false,nameLater:false,
+  needsLogin:false,authed:false,loginUser:lsGet("mm_user")||"",loginPass:lsGet("mm_pass")||"",showLogin:false};
 function readHash(){const m=/^#w(\d{1,2})$/.exec(location.hash);return m?Math.max(1,Number(m[1])):null}
-const canEdit=()=>S.ready&&(!S.needsCode||!!S.code);
+const canEdit=()=>S.ready&&(S.needsLogin?S.authed:(!S.needsCode||!!S.code));
 
 /* ---------- header & rail ---------- */
 function renderRail(){
@@ -116,11 +117,55 @@ function renderHead(){
   const done=S.tasks.filter(t=>t.done).length, total=S.tasks.length;
   $("doneN").textContent=done; $("totalN").textContent=total;
   $("barFill").style.width=(total?Math.round(done/total*100):0)+"%";
-  $("openDaily").hidden=!!S.panel||!S.ready;
-  const mb=$("meBtn"); mb.hidden=!S.ready||!canEdit(); mb.textContent="👤 "+(S.me||"מי אני?"); mb.title="שינוי השם";
+  $("openDaily").hidden=!!S.panel||!canEdit();
+  const mb=$("meBtn");
+  if(S.needsLogin){mb.hidden=!S.ready; mb.textContent=S.authed?"👤 "+S.me:"🔑 כניסה לעריכה"; mb.title=S.authed?"מחובר/ת. לחצו להתנתקות":"כניסה עם שם וסיסמה";}
+  else{mb.hidden=!S.ready||!canEdit(); mb.textContent="👤 "+(S.me||"מי אני?"); mb.title="שינוי השם";}
+}
+/* per-person login (when the 'editors' tab in the sheet has rows) */
+async function doLogin(user,pass){
+  S.loginUser=user; S.loginPass=pass;
+  try{
+    const r=await api("login");
+    S.authed=true; S.me=String(r.name||user).slice(0,30); S.showLogin=false;
+    lsSet("mm_user",user); lsSet("mm_pass",pass);
+    return true;
+  }catch(e){
+    S.authed=false; S.loginUser=""; S.loginPass="";
+    if(e&&e.code==="bad_login"){lsSet("mm_user",null);lsSet("mm_pass",null)}
+    throw e;
+  }
+}
+function logout(){
+  S.authed=false; S.me=""; S.loginUser=""; S.loginPass=""; S.showLogin=false;
+  S.panel=null; S.editTask=null; S.editLog=null; S.editSum=null; S.updTask=null;
+  lsSet("mm_user",null); lsSet("mm_pass",null);
+  renderAll(); toast("התנתקת. אפשר להמשיך לצפות");
+}
+function renderLoginBar(box){
+  if(S.authed){
+    box.append(el("div",{class:"notice codebar"},el("span",null,"מחובר/ת בתור ",el("b",{text:S.me}),"."),
+      el("div",{class:"editbtns"},el("button",{class:"btn ghost sm",onclick:logout},"התנתקות"),el("button",{class:"btn ghost sm",onclick:()=>{S.showLogin=false;renderCodeBar()}},"סגור"))));
+    return;
+  }
+  const u=el("input",{type:"text",id:"loginUser",placeholder:"שם",autocomplete:"username","aria-label":"שם"}); u.value=S.loginUser||"";
+  const pw=el("input",{type:"password",id:"loginPass",placeholder:"סיסמה",autocomplete:"current-password","aria-label":"סיסמה"});
+  const btn=el("button",{class:"btn primary sm"},"כניסה");
+  const go=async()=>{
+    const user=u.value.trim(), pass=pw.value;
+    if(!user||!pass){toast("כתבו שם וסיסמה");return}
+    btn.disabled=true;
+    try{await doLogin(user,pass);renderAll();toast("שלום "+S.me+"! אפשר לערוך")}
+    catch(e){btn.disabled=false;toast(e&&e.code==="bad_login"?"השם או הסיסמה לא נכונים":"לא הצלחתי להתחבר, נסו שוב");pw.select()}
+  };
+  btn.onclick=go;
+  [u,pw].forEach(i=>i.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();go()}if(e.key==="Escape"){S.showLogin=false;renderCodeBar()}}));
+  box.append(el("div",{class:"notice codebar login"},el("span",null,"כניסה לעריכה. ",el("span",{class:"hint",text:"רק מי שמופיע ברשימת העורכים יכול לערוך. כל השאר יכולים לצפות."})),
+    el("div",{class:"loginrow"},u,pw,btn,el("button",{class:"btn ghost sm",onclick:()=>{S.showLogin=false;renderCodeBar()}},"ביטול"))));
 }
 function renderCodeBar(){
   const box=$("codeBar"); box.textContent="";
+  if(S.needsLogin){ if(S.ready&&S.showLogin) renderLoginBar(box); return; }
   if(S.ready&&canEdit()&&(S.askName||(!S.me&&!S.nameLater))){
     const ni=el("input",{type:"text",id:"meName",placeholder:"השם שלך",maxlength:"30","aria-label":"השם שלך",autocomplete:"name"}); ni.value=S.me;
     const save=()=>{const v=ni.value.trim().slice(0,30);if(!v){ni.focus();return}S.me=v;lsSet("mm_name",v);S.askName=false;renderAll();toast("שלום "+v+"! מעכשיו העדכונים שלך יירשמו בשמך")};
@@ -396,6 +441,10 @@ function renderData(){refreshPeople();renderHead(); if(S.tab==="tasks")renderTas
 
 /* ---------- writes ---------- */
 function guard(){
+  if(S.needsLogin&&!S.authed){
+    S.showLogin=true; renderCodeBar(); const u=$("loginUser"); if(u) u.focus();
+    toast("כדי לערוך צריך להתחבר"); return false;
+  }
   if(canEdit()){
     if(S.me) return true;
     S.askName=true; renderCodeBar(); const n=$("meName"); if(n) n.focus();
@@ -405,6 +454,7 @@ function guard(){
   toast("צריך להכניס את קוד הקבוצה"); return false;
 }
 function writeErr(e){
+  if(e&&e.code==="bad_login"){S.authed=false;S.me="";S.loginPass="";lsSet("mm_pass",null);S.showLogin=true;renderAll();toast("צריך להתחבר מחדש (השם או הסיסמה השתנו)");return}
   if(e&&e.code==="bad_code"){S.code="";lsSet("mm_team_code",null);renderAll();toast("קוד הקבוצה השתנה. הכניסו אותו שוב");return}
   toast("השמירה נכשלה, נסו שוב");
 }
@@ -725,14 +775,14 @@ function renderDeck(){
   const deck=$("deck"); deck.textContent="";
   const s=weekStart(S.week), e=weekEnd(S.week), st=stageFor(e);
   const ai=S.summary&&S.summary.ai||null;
-  const g=$("genSummary"); g.hidden=!S.ai||!S.ready; g.textContent=ai?"הפק מחדש עם Gemini":"הפק סיכום שבוע עם Gemini";
+  const g=$("genSummary"); g.hidden=!S.ai||!canEdit(); g.textContent=ai?"הפק מחדש עם Gemini":"הפק סיכום שבוע עם Gemini";
   $("genInfo").textContent=S.summary&&S.summary.generatedAt?"נוצר "+new Date(S.summary.generatedAt).toLocaleString("he-IL",{day:"numeric",month:"numeric",hour:"2-digit",minute:"2-digit"}):(S.ai?"":"רשימות הבוצע/פתוח מתעדכנות לבד. כתיבת הסיכום המילולי דורשת חיבור ל-Gemini.");
   if(S.summary&&S.summary.generatedAt&&S.summary.generatedBy) $("genInfo").textContent+=" ע״י "+S.summary.generatedBy;
   if(S.summary&&S.summary.editedAt) $("genInfo").textContent="נערך "+new Date(S.summary.editedAt).toLocaleString("he-IL",{day:"numeric",month:"numeric",hour:"2-digit",minute:"2-digit"})+(S.summary.editedBy?" ע״י "+S.summary.editedBy:"");
-  $("editSummary").hidden=!S.ready||!!S.editSum;
+  $("editSummary").hidden=!canEdit()||!!S.editSum;
   renderSumEdit();
   const openAll=S.tasks.filter(t=>!t.done&&!t.carried);
-  const cb=$("carryOver"); cb.hidden=!openAll.length||!S.ready; cb.textContent="העבר "+openAll.length+" משימות פתוחות לשבוע "+(S.week+1);
+  const cb=$("carryOver"); cb.hidden=!openAll.length||!canEdit(); cb.textContent="העבר "+openAll.length+" משימות פתוחות לשבוע "+(S.week+1);
 
   deck.append(slideShell(el("div",{class:"hexframe"},el("div",null,
     el("img",{class:"big-logo",src:LOGO,alt:""}),
@@ -903,7 +953,9 @@ $("genSummary").onclick=generateSummary;
 $("copySummary").onclick=copySummary;
 $("carryOver").onclick=carryOver;
 $("editSummary").onclick=startSumEdit;
-$("meBtn").onclick=()=>{S.askName=true;renderCodeBar();const n=$("meName");if(n){n.focus();n.select()}};
+$("meBtn").onclick=()=>{
+  if(S.needsLogin){S.showLogin=!S.showLogin;renderCodeBar();const u=$("loginUser");if(u)u.focus();return}
+  S.askName=true;renderCodeBar();const n=$("meName");if(n){n.focus();n.select()}};
 addEventListener("hashchange",()=>{const w=readHash();if(w&&w!==S.week){S.week=w;S.updTask=null;S.editTask=null;S.editLog=null;S.editSum=null;S.tasks=[];S.logs=[];S.summary=null;S.sig="";renderAll();loadWeek(false)}});
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&!S.busy)loadWeek(true)});
 setInterval(()=>{if(document.visibilityState==="visible"&&!S.busy&&!(S.panel&&S.panel.working))loadWeek(true)},POLL_MS);
@@ -933,7 +985,12 @@ renderAll();
     if(c.settings&&isIso(c.settings.season_start)) SEASON_START=parseIso(c.settings.season_start);
     if(Array.isArray(c.teams)&&c.teams.length) setTeams(c.teams.filter(t=>t&&t.id).map(t=>({id:String(t.id),name:String(t.name||t.id),alias:[String(t.name||"")].concat(String(t.aliases||"").split(",")).map(x=>x.trim()).filter(Boolean)})));
     if(Array.isArray(c.events)) EVENTS=c.events.filter(e=>e&&isIso(e.date)).map(e=>({date:e.date,title:String(e.title||"")}));
-    S.ai=!!c.ai; S.needsCode=!!c.needsCode; S.ready=true;
+    S.ai=!!c.ai; S.needsCode=!!c.needsCode; S.needsLogin=!!c.needsLogin;
+    if(S.needsLogin){
+      S.me="";
+      if(S.loginUser&&S.loginPass){try{await doLogin(S.loginUser,S.loginPass)}catch(e){}}
+    }
+    S.ready=true;
     if(!readHash()) S.week=curWeek();
     renderAll(); await loadWeek(false);
   }catch(e){setStatus("לא הצלחתי להתחבר ל-Google Sheet. בדקו שהכתובת נכונה ושהפריסה פתוחה ל-Anyone.")}
